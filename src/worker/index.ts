@@ -3686,7 +3686,7 @@ async function startALauncher(
   }
   const starting = await ask(settings, want.starting.path, { method: 'POST', body: { ...want.starting.body, wrapper } })
   const answer = starting.body?.[want.worker === undefined ? 'round' : 'workerRun'] as
-    | { agentId?: string; handle: string; runtime: string; model: string; instance?: string; sandboxes?: string; place?: unknown; brief: string; verb?: 'worker' | 'exec'; worktree?: string | null; cutFrom?: string | null; tip?: string | null; clone?: string | null; paths?: string[] | null; images?: string[] | null; selection?: CastingSelection | null }
+    | { agentId?: string; handle: string; runtime: string; model: string; instance?: string; sandboxes?: string; place?: unknown; brief: string; worktree?: string | null; cutFrom?: string | null; tip?: string | null; clone?: string | null; paths?: string[] | null; images?: string[] | null; selection?: CastingSelection | null }
     | undefined
   if (!starting.ok || answer === undefined) return neverStarted(`The office did not start ${want.what}: ${refusalIn(starting.text)}`)
   if (answer.place !== undefined) {
@@ -3706,30 +3706,24 @@ async function startALauncher(
   let handle: RunHandle
   try {
     if (office.key === null) throw new Error(`the office's key could not be read, so the launcher could not write: ${office.says}`)
-    // THE OPENCODE COMMAND uses the whole brief the starting door checked. A read failure fails this start too.
+    // Only the host launcher still needs an explicit OpenCode command. Sandbox workers read the brief on stdin.
     let command: string[] | undefined
-    if (answer.verb === 'exec' && answer.runtime === 'opencode') {
+    if (want.worker !== undefined && answer.runtime === 'opencode') {
       const text = readFileSync(answer.brief, 'utf8')
       if (text.trim() === '') throw new Error(`The brief ${answer.brief} is empty, so no OpenCode worker was started.`)
-      command = ['opencode', 'run', '--format', 'json', text]
+      if (answer.place !== undefined) command = ['opencode', 'run', '--format', 'json', text]
     }
     handle = adapter.start({
       session: wrapper, cwd, api: settings.api, workspace: settings.workspace, outputPath, key: office.key,
       instance: answer.instance ?? '', sandboxes: answer.sandboxes ?? '', handle: answer.handle, brief: answer.brief, model: answer.model, runtime: answer.runtime,
       ...(answer.place === undefined ? {} : { place: answer.place, ...(answer.agentId === undefined ? {} : { agentId: answer.agentId }), ...(settingValue('MOLE_OFFICE_COMMIT_EMAIL', settings.env) === null ? {} : { commitAddress: settingValue('MOLE_OFFICE_COMMIT_EMAIL', settings.env)! }) }),
-      // A next round continues the run it follows, named. A worker run's verb is the office's answer: `exec` with the
-      // worker's own worktree for dsh and OpenCode. So is the commit the launcher files the run at: the commit its
-      // worktree is cut from when the worktree is not there yet, and the commit it stands at when it is. So are the
-      // sandbox's clone it is cut from, when the ask named one and the worktree is made now, and the paths the ask
-      // named, which the launcher checks out in the worker's worktree, and the images it named, which the launcher gives
-      // codex exec. A worker run or a next round
-      // on a Casting row with native selection data is given that row's selection, as the office answered it for this start.
+      // A round continues the named run. A delegated worker uses its own worktree and the supervisor's cut.
+      // Both carry the exact selection the office answered for this start.
       ...(want.worker === undefined
         ? { follows: want.run, ...(answer.worktree == null ? {} : { worktree: answer.worktree }), ...(answer.cutFrom == null ? {} : { cutFrom: answer.cutFrom }), ...(answer.tip == null ? {} : { tip: answer.tip }), ...(answer.selection == null ? {} : { selection: answer.selection }) }
         : {
-            verb: answer.verb ?? 'worker',
+            verb: 'worker',
             parent: want.run,
-            ...(answer.worktree === null || answer.worktree === undefined ? {} : { worktree: answer.worktree }),
             ...(answer.cutFrom === null || answer.cutFrom === undefined ? {} : { cutFrom: answer.cutFrom }),
             ...(answer.clone === null || answer.clone === undefined ? {} : { clone: answer.clone }),
             ...(answer.paths == null || answer.paths.length === 0 ? {} : { paths: answer.paths }),

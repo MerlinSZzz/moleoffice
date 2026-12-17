@@ -141,13 +141,12 @@
  *       that they stay source-only); see commandExecIsolated.
  *
  *   node tools/sandbox.mjs worker <instance> --agent <handle> --brief <file> [--model <m>] [--runtime claude-code|codex|dsh|opencode] [--clone <name>] [--parent <run> | --asked-by <run>] [--with-path <path>]... [--image <path>]...
- *       Starts one worker, in one command. Claude Code is the default runtime. It refuses a handle that is not a registered agent (and names
- *       tools/register-a-started-agent.mjs, which registers one), a sandbox with no Claude Code login, and an agent
- *       that still has a process running in this sandbox. Its worktree is <instance>/worktrees/<handle>, made when it
- *       is missing, from the clone --clone names when one is named; its brief is copied into briefs/; its command is `claude -p --model <m> --permission-mode
- *       bypassPermissions < <brief>`. Without --model the office is asked which model the agent gets (criterion U2), and
- *       the answer is named on the command line. Its run is filed as exec --agent
- *       files one, and the command gets the run's own agent and session, never the caller's.
+ *       Starts one registered agent on Claude Code (the default), Codex, dsh or OpenCode. The launcher checks
+ *       the runtime's credentials and refuses a second live process for this agent in this sandbox. The helper
+ *       makes <instance>/worktrees/<handle> when missing, using the named clone if given. Without a model or
+ *       selection the office supplies the model. A pinned selection is rechecked at its Casting revision.
+ *       Like exec --agent, a new OpenCode Go start can switch to dsh when all Go slots are used up. The command
+ *       gets the run's own agent and session.
  *       WITH --parent <run>, the run is filed under that supervisor run, as exec --agent --parent files one, and the
  *       worker's end tells that run. The message worker starts a worker run a supervisor asked for this way (wave 13j
  *       round loop-3, src/server/lib/worker-runs.ts); round takes no --parent.
@@ -333,7 +332,7 @@ import { FULL_PERMISSIONS, aCommandsPermissions, aCodexContainerCommand } from '
 import { theSystemFor } from '../src/config/systems/the-system.mjs'
 import { theEnvironmentACodexGets } from '../src/config/the-environment-a-codex-gets.mjs'
 import { carriesTheTestMark } from '../src/config/the-test-mark.mjs'
-import { aWaitATestMayShorten } from '../src/config/sandbox-start-values.mjs'
+import { aWaitATestMayShorten, recheckLauncherSelection } from '../src/config/sandbox-start-values.mjs'
 import { theCodexRolloutFor } from '../src/config/codex-log.mjs'
 import { spoolAGateMet, THE_GATE_COUNT_SPOOL_FOLDER } from '../src/config/gate-count-spool.mjs'
 
@@ -2917,6 +2916,38 @@ function theWordsThatFileARun({ agent, runtime, model, worktree, clone = null, c
   return words
 }
 
+/** Resolve a new agent start before choosing its command and secrets. A round keeps its original runtime. */
+async function theStartAfterCheckingGo(sb, who, runtime, model, requested) {
+  const answer = await theStartWhenEveryGoSlotIsUsedUp({
+    sandboxes, agent: chosen.agent, runtime, model, brief: chosen.brief,
+    pinned: requested === undefined ? undefined : {
+      selection: requested,
+      recheck: () => recheckLauncherSelection(api, requested, { workspace: sb.workspace, headers: theCallerNamed(sb.workspace, who) }),
+    },
+    ask: (path) => askTheOffice(api, path, { workspace: sb.workspace, headers: theCallerNamed(sb.workspace, who) }),
+  })
+  if (answer !== null && 'refusal' in answer) refuse(answer.refusal, 2)
+  if (answer !== null) {
+    say(answer.says)
+    sb.startSaysFirst = answer.says
+  }
+  // Keep model-only starts on their usual lookup path. A pinned start must carry the switched row's revision.
+  if (answer?.dsh == null) return { runtime, model, selection: requested }
+  return { runtime: answer.dsh.runtime, model: answer.dsh.model, selection: requested === undefined ? undefined : answer.dsh, switchWords: answer.says }
+}
+
+/** Record the switch with the filed run's own key before starting its process. */
+async function recordTheSwitchToDsh(sb, who, filed, words) {
+  if (words === undefined || typeof filed.id !== 'string') return
+  const headers = filed.key !== null ? officeHeaders({ workspace: sb.workspace, agent: filed.agent, session: filed.id, key: filed.key }) : theCallerNamed(sb.workspace, who)
+  const unsaid = await theRunSaysWhyItIsOnDsh(filed.id, words, (path, options = {}) => askTheOffice(api, path, { workspace: sb.workspace, headers, ...options }))
+  if (unsaid !== null) {
+    const why = `run ${filed.id} could not be told why it starts on dsh (${unsaid})`
+    await theFiledRunNeverStarted(sb, who, filed, why)
+    refuse(`${why}. Nothing was started.`)
+  }
+}
+
 async function commandExec() {
   if (chosen['check-view'] !== undefined) return commandCheckView()
   if (chosen['plain-env'] === true && chosen['starts-runs'] === true) usage('--starts-runs cannot be used with --plain-env: such a command holds no key.')
@@ -2956,19 +2987,10 @@ async function commandExec() {
   const who = whoIsAsking()
   const sb = await aSandboxToStartIn(name, who)
   const { dir, helper } = sb
-  // EVERY GO SLOT USED UP: a run that would start on OpenCode Go starts on dsh instead, or starts on Go and says why it
-  // cannot go to dsh, in one sentence (tools/provider-router-host.mjs). Asked before anything is prepared or filed.
-  const goSlotsUsedUp = chosen.agent === undefined ? null : await theStartWhenEveryGoSlotIsUsedUp({
-    sandboxes, agent: chosen.agent, runtime: chosen.runtime, model: chosen.model, brief: chosen.brief,
-    ask: (path) => askTheOffice(api, path, { workspace: sb.workspace, headers: theCallerNamed(sb.workspace, who) }),
-  })
-  if (goSlotsUsedUp !== null && 'refusal' in goSlotsUsedUp) refuse(goSlotsUsedUp.refusal, 2)
-  if (goSlotsUsedUp !== null) {
-    say(goSlotsUsedUp.says)
-    sb.startSaysFirst = goSlotsUsedUp.says
-    if (goSlotsUsedUp.dsh !== null) Object.assign(chosen, { runtime: goSlotsUsedUp.dsh.runtime, model: goSlotsUsedUp.dsh.model, command: null })
-  }
-  const selection = chosen.agent === undefined || chosen.selection === undefined ? undefined : theSelectionGiven(chosen.runtime, chosen.model)
+  const requested = chosen.selection === undefined ? undefined : theSelectionGiven(chosen.runtime, chosen.model)
+  const launch = chosen.agent === undefined ? null : await theStartAfterCheckingGo(sb, who, chosen.runtime, chosen.model, requested)
+  if (launch?.switchWords !== undefined) Object.assign(chosen, { runtime: launch.runtime, model: launch.model, command: null })
+  const selection = launch?.selection
   let runRuntime = chosen.agent !== undefined ? chosen.runtime : undefined
   // --agent with --run is invalid. Keep its existing refusal ahead of any run lookup.
   if (chosen.agent === undefined && chosen.run !== undefined) {
@@ -3050,15 +3072,7 @@ async function commandExec() {
       command: given.command,
       leaving: true,
     })
-    if (goSlotsUsedUp?.dsh != null && typeof filed.id === 'string') {
-      const headers = filed.key !== null ? officeHeaders({ workspace: sb.workspace, agent: filed.agent, session: filed.id, key: filed.key }) : theCallerNamed(sb.workspace, who)
-      const unsaid = await theRunSaysWhyItIsOnDsh(filed.id, goSlotsUsedUp.says, (path, options = {}) => askTheOffice(api, path, { workspace: sb.workspace, headers, ...options }))
-      if (unsaid !== null) {
-        const why = `run ${filed.id} could not be told why it starts on dsh (${unsaid})`
-        await theFiledRunNeverStarted(sb, who, filed, why)
-        refuse(`${why}. Nothing was started.`)
-      }
-    }
+    await recordTheSwitchToDsh(sb, who, filed, launch.switchWords)
     passed.push(...filed.words)
   } else {
     for (const flag of ['runtime', 'model', 'worktree', 'clone', 'cut-from', 'title', 'flow']) if (chosen[flag] !== undefined) passed.push(`--${flag}`, chosen[flag])
@@ -4346,7 +4360,9 @@ function aWorkersWords(verb) {
   if (!/^[A-Za-z0-9][A-Za-z0-9._-]*$/.test(chosen.agent)) {
     refuse(`--agent ${chosen.agent} cannot name a worktree folder and a branch: a handle here is letters, digits, dots, hyphens and underscores. Nothing was started.`, 2)
   }
-  if (chosen.model !== undefined && !/^[A-Za-z0-9][A-Za-z0-9._:@/-]*$/.test(chosen.model)) {
+  // A pinned worker can name an Office display label. theSelectionGiven checks it against the row.
+  const pinned = verb === 'worker' && chosen.selection !== undefined
+  if (!pinned && chosen.model !== undefined && !/^[A-Za-z0-9][A-Za-z0-9._:@/-]*$/.test(chosen.model)) {
     refuse(`--model ${chosen.model} is not a model name: it goes on a command line, so it is letters, digits and . _ : @ / - only. Nothing was started.`, 2)
   }
   return name
@@ -5163,13 +5179,13 @@ async function theModelOfTheOffice(sb, who, agent, runtime) {
 
 async function commandWorker() {
   const name = aWorkersWords('worker')
-  const runtime = chosen.runtime ?? A_WORKERS_RUNTIME
-  if (!Object.hasOwn(THE_PROGRAM_A_RUNTIME_RUNS, runtime)) refuse(theRuntimeTheMapDoesNotHoldWords('worker', runtime, Object.keys(THE_PROGRAM_A_RUNTIME_RUNS)), 2)
-  if (![A_WORKERS_RUNTIME, 'codex', 'dsh', 'opencode'].includes(runtime)) refuse(theRuntimeWithNoCommandWords('worker', runtime), 2)
-  if (chosen.image.length > 0 && runtime !== 'codex') refuse(`${anImageIsOnlyForCodex(runtime)} Nothing was started.`, 2)
+  const requestedRuntime = chosen.runtime ?? A_WORKERS_RUNTIME
+  if (!Object.hasOwn(THE_PROGRAM_A_RUNTIME_RUNS, requestedRuntime)) refuse(theRuntimeTheMapDoesNotHoldWords('worker', requestedRuntime, Object.keys(THE_PROGRAM_A_RUNTIME_RUNS)), 2)
+  if (![A_WORKERS_RUNTIME, 'codex', 'dsh', 'opencode'].includes(requestedRuntime)) refuse(theRuntimeWithNoCommandWords('worker', requestedRuntime), 2)
+  if (chosen.image.length > 0 && requestedRuntime !== 'codex') refuse(`${anImageIsOnlyForCodex(requestedRuntime)} Nothing was started.`, 2)
   const imagesNotPlain = whyNotPlainPaths(chosen.image, '--image')
   if (imagesNotPlain !== null) refuse(`${imagesNotPlain}. Nothing was started.`, 2)
-  const selectionGiven = chosen.selection === undefined ? undefined : theSelectionGiven(runtime, chosen.model)
+  const selectionGiven = chosen.selection === undefined ? undefined : theSelectionGiven(requestedRuntime, chosen.model)
   // THE WORK AREA THE BRIEF DECLARES, read before anything is asked, so a value that is not one starts nothing.
   const declared = theWorkAreaDeclaredFor(chosen.brief)
   if ('refused' in declared) refuse(`${declared.refused} Nothing was filed or started.`, 2)
@@ -5178,15 +5194,18 @@ async function commandWorker() {
   const claudeCodes = theClaudeCodeVariablesInASandbox()
   const who = whoIsAsking()
   const sb = await aSandboxToStartIn(name, who)
-  const registered = await theAgentIsRegistered(chosen.agent, sb.workspace, who, runtime)
+  const registered = await theAgentIsRegistered(chosen.agent, sb.workspace, who, requestedRuntime)
   theAreaTheDoorSetIsTheDeclaredOne(who, registered, declared.workArea)
-  theSandboxHasTheRuntimeLogin(sb, runtime)
+  // OpenCode can switch to dsh. Check its login only once the destination is known.
+  if (requestedRuntime !== 'opencode') theSandboxHasTheRuntimeLogin(sb, requestedRuntime)
   await nothingOfItStillRuns(sb, who, chosen.agent)
-  // THE MODEL, NAMED ON THE COMMAND LINE EITHER WAY. A --model the starter typed wins; without one the
-  // office is asked (theModelOfTheOffice).
-  const fromTheOffice = (chosen.model ?? selectionGiven?.model) === undefined ? await theModelOfTheOffice(sb, who, chosen.agent, runtime) : null
-  let model = chosen.model ?? selectionGiven?.model ?? fromTheOffice.model
-  const selection = fromTheOffice === null ? selectionGiven : fromTheOffice.selection
+  const named = chosen.model ?? selectionGiven?.model
+  const fromTheOffice = named === undefined ? await theModelOfTheOffice(sb, who, chosen.agent, requestedRuntime) : null
+  const launch = await theStartAfterCheckingGo(sb, who, requestedRuntime, named ?? fromTheOffice.model, selectionGiven ?? fromTheOffice?.selection)
+  const { runtime, selection } = launch
+  let model = launch.model
+  if (requestedRuntime === 'opencode') theSandboxHasTheRuntimeLogin(sb, runtime)
+  if (runtime === 'opencode') prepareOpenCodeBeforeFiling(sb, runtime)
   const whence = chosen.model === undefined ? 'The office' : '--model'
   const commandEnvironment = theClaudeCodeEnvironment(sb, theSecretsFor(sb.instance,runtime,undefined,sb).lines, true)
   const startup = await theStartValues([THE_PROGRAM_A_RUNTIME_RUNS[runtime]], runtime, model, commandEnvironment.env, {agent:chosen.agent,workspace:sb.workspace,headers:theCallerNamed(sb.workspace,who),selection,envFrom:commandEnvironment.from})
@@ -5203,6 +5222,7 @@ async function commandWorker() {
   const command = runtime === 'dsh' ? null : runtime === 'opencode' ? theOpenCodeCommand({ model, worktree }) : runtime === 'codex' ? theCodexCommand({ model: codexModel, images: chosen.image.map((image) => join(worktree, image)) }) : runtime === A_WORKERS_RUNTIME ? theClaudeCodeCommand({ model, brief, continues: false, direct }) : refuse(theRuntimeWithNoCommandWords('worker', runtime), 2)
   const briefBytes = statSync(brief).size
   const filed = await anAgentsRunFiledHere(sb, who, { agent: chosen.agent, runtime, model, worktree, clone: chosen.clone ?? null, cutFrom: chosen['cut-from'], cutNamed: chosen['cut-from'] !== undefined, title: chosen.title, flow: chosen.flow, brief, parent: chosen.parent, command, startup, leaving: true, role: registered?.roleReadAs ?? null, images: chosen.image })
+  await recordTheSwitchToDsh(sb, who, filed, launch.switchWords)
   await theDeclaredAreaIsSetForTheRun(sb, who, filed, declared.workArea)
   const passed = [
     ...filed.words,

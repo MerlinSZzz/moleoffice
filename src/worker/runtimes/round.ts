@@ -21,23 +21,18 @@
  * A WORKER RUN A SUPERVISOR ASKED FOR (wave 13j round loop-3, src/server/lib/worker-runs.ts) is started the same way,
  * with `worker` for `round` and `--parent <the supervisor's run>` after `--session`. The launcher files the worker's
  * run as a child of the supervisor's run, so the worker's end wakes the supervisor, and the office mints its key there.
- * A dsh or OpenCode worker the supervisor chose is started with `exec` for `worker`, because `worker` takes claude-code
- * and codex only, and with `--worktree <sandbox>/worktrees/<worker>` after `--runtime`, so it runs in its own worktree
- * as `worker` makes one for the others. When that worktree is not there yet, either command is given `--cut-from <the
- * commit the ask chose>` after `--worktree`, so the launcher makes it at that commit; a worktree that is there is used
- * as it stands, with no `--cut-from` (wave 13j, the round after loop-10). When the ask named one of the sandbox's
+ * The launcher chooses worktrees/<worker> for every runtime. The office gives it --cut-from with the commit to
+ * cut from or the commit the existing worktree stands at. When the ask named one of the sandbox's
  * clones, `--clone <name>` comes before `--cut-from`, so the launcher makes the worktree from that clone (the clone round).
  * A worker whose ask named paths (`paths`, src/server/lib/worker-runs.ts) is given `--with-path <path>` for each after
- * those, worker and exec alike, so the launcher checks them out in its worktree even when the sandbox's template leaves
+ * those, so the launcher checks them out in its worktree even when the sandbox's template leaves
  * them out of a worker's (wave 13q round 53). A round takes none.
  * A codex worker whose ask named images (`images`) is given `--image <path>` for each after those, so the launcher gives
- * codex exec each file of its worktree as -i. exec and a round take none.
+ * codex exec each file of its worktree as -i. A round takes none.
  * A worker, or a next round, on a Casting row with native selection data is given `--selection <the selection as JSON>`
  * after those, as the starting door answered it, and the launcher asks the office for it again before it starts (wave
  * 13n rounds BQ and BT).
- * For OpenCode, the message worker reads the brief the door checked and gives
- * `-- opencode run --format json <the brief's text>` after the launcher options, with the text as one argument. A dsh
- * worker is given no command, because the sandbox has one of its own for it.
+ * The sandbox launcher builds the command and delivers the brief from its file.
  *
  * THE MODEL IS THE OFFICE'S ANSWER, from the run-models door and the Casting row, given back by the starting door.
  * THE COMMAND LINE NAMES NO EFFORT: the launcher asks the office for it itself, with the runtime and the model above,
@@ -66,6 +61,7 @@ import type { CastingSelection } from '@shared/casting.ts'
 import { ROUND_LAUNCHER_RUNTIME } from '@shared/next-round.ts'
 import { THE_MESSAGE_WORKER_ID } from '@shared/participants.ts'
 
+import { anImageIsOnlyForCodex } from '../../config/a-workers-images.mjs'
 import { settingNamed } from '../../config/settings.mjs'
 import type { UsageReceipt } from '../../shared/usage-receipts.ts'
 import type { RunHandle, RunStart } from './adapter.ts'
@@ -107,8 +103,8 @@ export interface RoundRunRequest extends RunStart {
   brief: string
   model: string
   runtime: string
-  /** `worker`, or `exec` for a dsh or OpenCode worker, for a worker run a supervisor asked for; a next round when absent. */
-  verb?: 'round' | 'worker' | 'exec'
+  /** A supervisor asks for a worker. An absent verb starts a next round. */
+  verb?: 'round' | 'worker'
   /** The supervisor's run, which a worker's run is filed under. Given for a worker run, and only for it. */
   parent?: string
   /**
@@ -116,7 +112,7 @@ export interface RoundRunRequest extends RunStart {
    * Not `continues`, which a start holds for the conversation a runtime resumes.
    */
   follows?: string
-  /** An exec worker's own worktree, or a next round's new directory when it has one. */
+  /** A next round's new directory when it has one. */
   worktree?: string
   /** The worker or round's recorded cut, given with a new round worktree. */
   cutFrom?: string
@@ -130,7 +126,7 @@ export interface RoundRunRequest extends RunStart {
   images?: string[]
   /** The native selection of the Casting row the worker run or the next round starts on, as the starting door answered it. */
   selection?: CastingSelection
-  /** The command given after `--` for OpenCode, with the brief's text as one argument; absent for dsh. */
+  /** Only the outside host launcher takes an explicit OpenCode command. */
   command?: string[]
   /** Outside worker place, supplied only to the host launcher. */
   place?: unknown
@@ -173,16 +169,16 @@ export class RoundAdapter {
     const verb = run.verb ?? 'round'
     // A WORKER RUN WITH NO PARENT would be filed under the launcher run and wake nobody, and a round takes none.
     if ((verb !== 'round') !== (run.parent !== undefined)) throw new Error(`The sandbox launcher's ${verb} command ${verb === 'round' ? 'takes no' : 'needs'} --parent.`)
-    // A DSH OR OPENCODE WORKER WITH NO WORKTREE would run in the sandbox's repo/, beside its supervisor.
-    if (verb !== 'round' && (verb === 'exec') !== (run.worktree !== undefined)) {
-      throw new Error(verb === 'exec' ? "The sandbox launcher's exec command for a worker needs --worktree." : `The sandbox launcher's ${verb} command takes no --worktree.`)
-    }
+    if (verb === 'worker' && run.worktree !== undefined) throw new Error("The sandbox launcher's worker command takes no --worktree.")
     // A new round directory and its recorded cut are passed together.
     if (verb === 'round' && (run.worktree !== undefined) !== (run.cutFrom !== undefined)) throw new Error(A_FRESH_ROUND_NEEDS_BOTH)
     if (run.tip !== undefined && (verb !== 'round' || run.worktree === undefined)) throw new Error(A_ROUND_TIP_NEEDS_A_WORKTREE)
     if (verb === 'round' && run.clone !== undefined) throw new Error("The sandbox launcher's round command takes no --clone.")
     if (verb === 'round' && run.paths !== undefined && run.paths.length > 0) throw new Error("The sandbox launcher's round command takes no --with-path.")
-    if (verb !== 'worker' && run.images !== undefined && run.images.length > 0) throw new Error(theCommandTakesNoImage(verb))
+    if (run.images !== undefined && run.images.length > 0) {
+      if (verb !== 'worker') throw new Error(theCommandTakesNoImage(verb))
+      if (run.runtime !== 'codex') throw new Error(anImageIsOnlyForCodex(run.runtime))
+    }
     // A ROUND CONTINUES THE RUN THE DOOR FOLLOWS, named, so the launcher never chooses one itself. A run filed from inside
     // the sandbox is not on the host's list, and the launcher continues it only when it is named.
     if ((verb === 'round') !== (run.follows !== undefined)) {
@@ -210,7 +206,6 @@ export class RoundAdapter {
         ...(run.parent === undefined ? [] : ['--parent', run.parent]),
         '--api', run.api,
         '--workspace', run.workspace,
-        ...(run.command === undefined ? [] : ['--', ...run.command]),
       ],
     }
   }

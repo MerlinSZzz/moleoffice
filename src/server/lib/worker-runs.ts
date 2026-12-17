@@ -33,10 +33,7 @@
  * program and the model are the ask's choice, or else those of the row the ask's roll chose, read from the record the
  * ask kept. The start does not roll again, so the ask and the start give one row. The record is kept on the starting entry and
  * copied onto the worker's run when the run is filed, so the agent's later starts keep its roll.
- * It then runs `node tools/sandbox.mjs worker --parent <the supervisor's run>`, or for a dsh or OpenCode worker, chosen
- * or rolled,
- * `exec --agent` with `--worktree <sandbox>/worktrees/<worker>`, because `worker` takes claude-code and codex only and
- * `exec` with no --worktree would run in the sandbox's repo/. The
+ * It then runs `node tools/sandbox.mjs worker --parent <the supervisor's run>` for every sandbox runtime. The
  * launcher files the worker's run with the office's key, under the launcher run, with the supervisor's run as its
  * parent: rule 4 of the parent rule in lib/records.ts lets it. The office mints the worker's key on that create
  * (`theWorkerRunThisRunStarts`, asked by the run-key door in api/records.ts). The worker's end wakes the supervisor
@@ -551,12 +548,7 @@ function theChoiceAsked(
   return { runtime, model, row: theRowAsTheAskReadIt(row) }
 }
 
-/** The launcher's command for a chosen runtime: `worker` takes claude-code and codex only, so dsh and OpenCode go through `exec --agent`. */
-function theLaunchersCommandFor(runtime: AChosenRuntime): 'worker' | 'exec' {
-  return runtime === 'dsh' || runtime === 'opencode' ? 'exec' : 'worker'
-}
-
-/** The worktree a dsh or OpenCode worker is given, its own, as `worker` makes for the others: without one it would run in the sandbox's repo/. */
+/** The same worktree the sandbox launcher chooses for the worker. */
 const theWorkersOwnWorktree = (folder: string, handle: string): string => join(folder, 'worktrees', handle)
 
 // ================================================================================================== the cut
@@ -1240,8 +1232,6 @@ export function askForAWorkerRun(input: {
   if (noImages !== null) refused(`${noImages} Nothing was written.`, 400)
   const imageNotThere = outside === null ? whyAnImageIsNotThere(images, paths, there, sandbox!.folder, cut) : null
   if (imageNotThere !== null) refused(`${imageNotThere} Nothing was written.`, 400)
-  const exec = theLaunchersCommandFor(runtime) === 'exec'
-  const command = exec ? `exec --agent ${worker.handle} --runtime ${runtime}` : 'worker'
   const given = choice === null ? null : theStartOfTheRow(choice.row, choice).model
   const chose =
     (choice === null
@@ -1249,7 +1239,7 @@ export function askForAWorkerRun(input: {
       : `${supervisor.handle} chose ${choice.runtime} with the model ${choice.model}${given === choice.model ? '' : `, which the launcher is given as ${String(given)}`}, ` +
         `from row ${String(choice.row.id)} of the Casting table for the worker card. ${AS_THE_ASK_READ_IT}` +
         (kept === null ? '' : ' The Casting roll an earlier ask made is kept on the entry, unused, so a later ask that names no model takes it.')) +
-    (exec && outside === null ? ` It runs in its own worktree, ${theWorkersOwnWorktree(sandbox!.folder, worker.handle)}.` : '')
+    (outside === null ? ` It runs in its own worktree, ${theWorkersOwnWorktree(sandbox!.folder, worker.handle)}.` : '')
   const foundIn =
     standsIn !== null && 'clone' in standsIn
       ? theCommitWasLookedForInTheClone(run.id, standsIn.dir, standsIn.clone)
@@ -1295,7 +1285,7 @@ export function askForAWorkerRun(input: {
     says: outside !== null
       ? `A worker run of ${worker.handle} is asked for, under run ${run.id}, in the ${outsidePlaceWords} ${outside.place.folder}. Nothing has started yet. ${outsideStartWords} ${chose} ${thePackageSays(work)}${set === null ? '' : ` ${theDeclaredAreaWasSetSays(worker.handle, set.workArea ?? [], declared.file, supervisor.handle)}`}${noWorkAreaReminder} ${HOST_DEFAULT_PERMISSIONS} ${PASS_ON_THE_SAFETY_LINE}`
       : `A worker run of ${worker.handle} is asked for, under run ${run.id}, in sandbox ${sandbox!.instance}. Nothing has started ` +
-      `yet. The message worker tries to start it on a later pass, with node tools/sandbox.mjs ${command} --parent ${run.id}. ` +
+      `yet. The message worker tries to start it on a later pass, with node tools/sandbox.mjs worker --parent ${run.id}. ` +
       `${chose} ${thePackageSays(work)} ${cutSays}${pathsSays}${imagesSays} Run ${run.id}'s ${WORKER_RUNS} field says where the ask is.` +
       (replaces ? ` It replaces the ask made at ${before.askedAt}.` : '') +
       (set === null ? '' : ` ${theDeclaredAreaWasSetSays(worker.handle, set.workArea ?? [], declared.file, supervisor.handle)}`) +
@@ -1414,10 +1404,9 @@ export interface TheWorkerRunStarts {
    * is given as --selection and asks the office for again; null for a row with no native data.
    */
   selection: CastingSelection | null
-  /** The launcher's command: `worker`, or `exec` for a dsh or OpenCode worker. */
-  verb: 'worker' | 'exec'
-  /** The worker's own worktree, given to `exec` only, and null for `worker`, which makes it itself. */
-  worktree: string | null
+  /** The worker launcher chooses the worktree. Keep both fields in the starting reply. */
+  verb: 'worker'
+  worktree: null
   /**
    * The commit the launcher is given as --cut-from, which it files the run at: the commit it makes the worker's worktree
    * at, or the commit a worktree that is there stands at, as the worker works in it as it stands.
@@ -1592,7 +1581,7 @@ export function startingTheWorkerRun(input: { run: string; agent: string; wrappe
     })
     return {
       run: record.id, agentId: worker.id, handle: worker.handle, runtime: given.runtime, model: given.model,
-      chosen: chosen ?? null, castingSays: given.castingSays ?? null, selection, verb: theLaunchersCommandFor(runtime),
+      chosen: chosen ?? null, castingSays: given.castingSays ?? null, selection, verb: 'worker',
       worktree: null, cutFrom: outsideCut.commit, clone: null, paths: [], images: [], brief: workerRun.brief.path,
       parent: record.id, workspaceId: input.workspaceId, place, forThePerson: FOR_THE_PERSON, says: PASS_ON_THE_SAFETY_LINE,
     }
@@ -1623,8 +1612,6 @@ export function startingTheWorkerRun(input: { run: string; agent: string; wrappe
   if (noImages !== null) return failed(noImages)
   const imageNotThere = whyAnImageIsNotThere(images, workerRun.paths ?? [], there, sandbox.folder, cut)
   if (imageNotThere !== null) return failed(imageNotThere)
-  // A dsh or OpenCode program goes to `exec`, chosen or rolled, because `worker` takes claude-code and codex only.
-  const verb = theLaunchersCommandFor(runtime)
   write(record.id, worker.id, {
     ...workerRun,
     state: 'starting',
@@ -1646,8 +1633,8 @@ export function startingTheWorkerRun(input: { run: string; agent: string; wrappe
     chosen: chosen ?? null,
     castingSays: given.castingSays ?? null,
     selection,
-    verb,
-    worktree: verb === 'exec' ? theWorkersOwnWorktree(sandbox.folder, worker.handle) : null,
+    verb: 'worker',
+    worktree: null,
     cutFrom: reused === null ? cut.commit : reused.head,
     clone: reused === null && cut.clone !== undefined ? cut.clone : null,
     paths: workerRun.paths ?? [],

@@ -45,6 +45,7 @@ import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import type { FastifyInstance } from 'fastify'
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
+import type { CastingSelection } from '../src/shared/casting.ts'
 import { THE_PERSON } from '../src/shared/person.ts'
 import { THE_WORKER } from '../src/shared/roles.ts'
 import { clockStamp } from '../src/shared/time.ts'
@@ -70,7 +71,7 @@ const GO_MODEL = `opencode-go/${NATIVE}`
 const DSH_MODEL = `deepseek/${NATIVE}`
 /** A made-up native model that only a Go row runs. */
 const ALONE = `made-up-go-only-model-${made}`
-const ALONE_MODEL = `opencode-go/${ALONE}`
+const ALONE_MODEL = `Go only ${made}`
 const THE_SETTING = 'MOLE_OFFICE_PROVIDER_ROUTER'
 const THE_CAP = 'MOLE_OFFICE_PROVIDER_ROUTER_RUN_CAP'
 /** The made-up moment the router's clock starts at. */
@@ -96,7 +97,7 @@ const PRICED = { currency: 'USD', prices: { [NATIVE]: { input: 1000, cachedInput
 
 type Ran = { status: number; out: string; err: string }
 type Call = { tool: string; argv: string[] }
-type Said = { says: string; dsh: { runtime: string; model: string } | null } | null
+type Said = { says: string; dsh: CastingSelection | null } | null
 
 let t: TestDb
 let res: typeof import('../src/server/lib/resources.ts')
@@ -111,7 +112,10 @@ let dsh = ''
 let brief = ''
 let starterKey = ''
 let starterSession = ''
-let goRow = { id: 0, revision: '' }
+let goSelection: CastingSelection
+let dshSelection: CastingSelection
+let aloneSelection: CastingSelection
+let switchLog: string
 let clock = START
 let slotsNow = [...GO_SLOTS, DEEPSEEK_SLOT]
 const before: Record<string, string | undefined> = {}
@@ -188,7 +192,7 @@ async function everyGoSlotUsedUp(): Promise<void> {
     runtime: 'opencode', model: GO_MODEL, servingAgent: WORKER, state: 'running',
   } })
   expect(filed.status, JSON.stringify(filed.body)).toBe(201)
-  const issued = await ask('POST', '/api/provider-router/run-tokens', { run: filed.body.record.id, casting: goRow })
+  const issued = await ask('POST', '/api/provider-router/run-tokens', { run: filed.body.record.id, casting: goSelection.casting })
   expect(issued.status, JSON.stringify(issued.body)).toBe(201)
   const reply = await fetch(`${bridge.baseUrl}/chat/completions`, {
     method: 'POST', headers: { 'content-type': 'application/json', authorization: `Bearer ${String(issued.body.token)}` },
@@ -242,7 +246,7 @@ const key = process.env.DEEPSEEK_API_KEY ?? ''
 const sent = { model, baseUrlIsTheBridge: /^http:\\/\\/127\\.0\\.0\\.1:[0-9]+\\/deepseek$/.test(base), keyIsARunToken: /^mrt_[A-Za-z0-9_-]{43}$/.test(key), briefIsAFile: fs.existsSync(argv[argv.length - 1]) }
 fetch(base + '/chat/completions', { method: 'POST', headers: { 'content-type': 'application/json', authorization: 'Bearer ' + key }, body: JSON.stringify({ model, stream: true, messages: [{ role: 'user', content: 'A made-up question.' }] }) })
   .then(async (r) => ({ status: r.status, text: await r.text() }), (why) => ({ status: null, text: String(why) }))
-  .then((answer) => fs.writeFileSync(process.env.SANDBOX_DIR + '/out/stand-in-dsh.json', JSON.stringify({ ...sent, ...answer })))
+  .then((answer) => fs.writeFileSync(process.env.SANDBOX_DIR + '/out/stand-in-dsh-' + process.env.MOLE_OFFICE_SESSION + '.json', JSON.stringify({ ...sent, ...answer })))
 `, { mode: 0o755 })
   // A STAND-IN opencode for the case where the start stays on Go: it does nothing, so the case reads the start's words
   // without a real provider or key.
@@ -296,10 +300,11 @@ fetch(base + '/chat/completions', { method: 'POST', headers: { 'content-type': '
   for (const [program, model, native, provider] of [['opencode', GO_MODEL, NATIVE, 'opencode-go'], ['dsh', DSH_MODEL, NATIVE, 'deepseek-official'], ['opencode', ALONE_MODEL, ALONE, 'opencode-go']]) {
     const row = await ask('POST', `/api/casting/${THE_WORKER}`, { program: { value: program }, model: { value: model }, effort: { value: 'high' }, native: { model: native, provider, variant: null } }, thePerson)
     expect(row.status, JSON.stringify(row.body)).toBe(201)
-    if (model === GO_MODEL) {
-      const read = await ask('GET', `/api/casting/rows/${String(row.body.casting.id)}/selection`, undefined, thePerson)
-      goRow = { id: read.body.selection.casting.id, revision: read.body.selection.casting.revision }
-    }
+    const read = await ask('GET', `/api/casting/rows/${String(row.body.casting.id)}/selection`, undefined, thePerson)
+    expect(read.status, JSON.stringify(read.body)).toBe(200)
+    if (model === GO_MODEL) goSelection = read.body.selection
+    else if (model === DSH_MODEL) dshSelection = read.body.selection
+    else aloneSelection = read.body.selection
   }
 
   // THE STAND-IN PROVIDERS: Go refuses every key for its usage limit, with the slot's own reset; DeepSeek answers.
@@ -324,8 +329,9 @@ fetch(base + '/chat/completions', { method: 'POST', headers: { 'content-type': '
   const at = (server: Server) => `http://127.0.0.1:${String((server.address() as AddressInfo).port)}`
 
   // THE ROUTER, with the slots the cases set, and a socket of its own for the requests that use the Go slots up.
+  switchLog = join(scratch, 'go-switches.jsonl')
   router = createProviderRouter({
-    sandboxes, slots: () => slotsNow, office: { api, key: theOfficesKeyHeader()['x-mole-office-key']! },
+    sandboxes, switchLog, slots: () => slotsNow, office: { api, key: theOfficesKeyHeader()['x-mole-office-key']! },
     upstreams: { 'opencode-go': at(goServer), deepseek: at(deepseekServer) }, log: (line: string) => logs.push(line), now: () => clock,
   })
   await router.start()
@@ -377,7 +383,7 @@ describe("the launcher's check before a run on Go is filed", () => {
   it('with every Go slot used up, answers dsh with the row that runs the same model, in one sentence that names every slot and the earliest reset', async () => {
     await everyGoSlotUsedUp()
     const said = await theCheck({})
-    expect(said?.dsh).toEqual({ runtime: 'dsh', model: DSH_MODEL })
+    expect(said?.dsh).toEqual(dshSelection)
     for (const one of GO_SLOTS) expect(said?.says).toContain(one.label)
     expect(said?.says).toContain(`the first to reset is Made-up Go 2 at ${clockStamp(() => new Date(START + 1_800_000)).instant}`)
     expect(said?.says).toMatch(/dsh/)
@@ -418,15 +424,28 @@ describe("the launcher's check before a run on Go is filed", () => {
 })
 
 describe('a start on Go while every Go slot is used up, end to end', () => {
-  // MUTATION 1: the launcher does not ask the router before it files a run on Go.
-  it("is filed and started on dsh, says so on the run and in the start's words, and its one request goes through the DeepSeek slot", async () => {
+  let folder: string
+  beforeAll(async () => {
     const up = await sandbox(['up', template, '--name', NAME, '--from', main, '--dsh', dsh, '--json'])
     expect(up.status, up.err).toBe(0)
-    const folder = (JSON.parse(up.out.trim()) as { folder: string }).folder
+    folder = (JSON.parse(up.out.trim()) as { folder: string }).folder
+  }, 240_000)
+
+  // MUTATION 1: the launcher does not ask the router before it files a run on Go.
+  // A supervisor supplies --selection. A manual launch may supply only --model.
+  const starts = (verb: string, selection?: CastingSelection) => sandbox([
+    verb, NAME, '--agent', WORKER, '--runtime', 'opencode', '--model', selection?.model ?? GO_MODEL,
+    ...(selection === undefined ? [] : ['--selection', JSON.stringify(selection)]), '--brief', brief, '--json',
+    ...(verb === 'exec' ? ['--', 'opencode', 'run', '--format', 'json', 'A made-up brief.'] : []),
+  ], true)
+
+  it.each([
+    ['worker', true], ['worker', false], ['exec', false], ['exec', true],
+  ] as const)('%s starts on dsh and sends one request through the DeepSeek slot (explicit Go selection: %s)', async (verb, explicit) => {
     await everyGoSlotUsedUp()
     const from = upstream.length
     const fromCalls = calls().length
-    const ran = await sandbox(['exec', NAME, '--agent', WORKER, '--runtime', 'opencode', '--model', GO_MODEL, '--brief', brief, '--json', '--', 'opencode', 'run', '--format', 'json', 'A made-up brief.'], true)
+    const ran = await starts(verb, explicit ? goSelection : undefined)
     expect(ran.status, ran.err).toBe(0)
     const start = JSON.parse(ran.out.trim().split('\n').pop()!) as { run: string; hostPgid: number; startWords?: string }
     groups.add(start.hostPgid)
@@ -447,7 +466,7 @@ describe('a start on Go while every Go slot is used up, end to end', () => {
     expect(start.startWords ?? '').toContain(sentence)
 
     // DSH RAN, through the bridge with a run token and the native model, and DeepSeek answered.
-    const seen = join(folder, 'out', 'stand-in-dsh.json')
+    const seen = join(folder, 'out', `stand-in-dsh-${start.run}.json`)
     await until('the stand-in dsh to write what came back', () => existsSync(seen)).catch((why) => {
       const read = (f: string): string => (existsSync(join(folder, 'logs', start.run, f)) ? readFileSync(join(folder, 'logs', start.run, f), 'utf8') : '(none)')
       throw new Error(`${String(why)}\n--- out:\n${read('out')}\n--- dsh.log:\n${read('dsh.log')}\n--- helper.log:\n${read('helper.log')}`)
@@ -464,6 +483,29 @@ describe('a start on Go while every Go slot is used up, end to end', () => {
     // NO KEY in anything the launcher printed or the run wrote.
     const written = [ran.out, ran.err, readFileSync(seen, 'utf8'), ...['out', 'helper.log', 'dsh.log'].map((f) => (existsSync(join(folder, 'logs', start.run, f)) ? readFileSync(join(folder, 'logs', start.run, f), 'utf8') : ''))]
     for (const text of written) for (const key of [...EVERY_KEY, MADE_UP_SECRET]) expect(text).not.toContain(key)
+  }, 240_000)
+
+  it.each(['worker', 'exec'])('%s refuses a stale Go selection before recording a switch to dsh', async (verb) => {
+    await everyGoSlotUsedUp()
+    const switches = () => existsSync(switchLog) ? readFileSync(switchLog, 'utf8') : ''
+    const beforeSwitch = switches()
+    const stale = { ...goSelection, casting: { id: goSelection.casting!.id, revision: 'stale-revision' } }
+    const ran = await starts(verb, stale)
+    expect(ran.status, ran.err).toBe(2)
+    expect(ran.err).toContain('The selected Casting row could not be rechecked')
+    expect(switches()).toBe(beforeSwitch)
+    expect(ran.out.trim()).toBe('')
+  }, 240_000)
+
+  it('keeps a pinned OpenCode worker on its named row when no dsh row runs the native model', async () => {
+    await everyGoSlotUsedUp()
+    const ran = await starts('worker', aloneSelection)
+    expect(ran.status, ran.err).toBe(0)
+    const start = JSON.parse(ran.out.trim().split('\n').pop()!) as { run: string; hostPgid: number; startWords?: string }
+    groups.add(start.hostPgid)
+    expect(start.startWords).toContain('no dsh row')
+    const record = await ask('GET', `/api/records/${start.run}`)
+    expect(record.body.record.data).toMatchObject({ runtime: 'opencode', model: ALONE_MODEL, workingDirectory: join(folder, 'worktrees', WORKER) })
   }, 240_000)
 
   // MUTATION 4: the check promises the run starts on Go when no router listens; the launcher's router check then refuses it.

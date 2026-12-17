@@ -35,7 +35,7 @@
  *      cells as they are at the later ask, not on the cells the roll read when it was drawn. A kept roll whose row did
  *      not change keeps the roll's own start rule, so a marked OpenCode Luna row says codex with gpt-6-luna at the ask
  *      and gives the launcher codex with that model at the starting door.
- *   6. The launcher's command line takes --selection for worker and exec, and a round refuses it.
+ *   6. The launcher's command line takes --selection for a worker and a round.
  *
  * THE MUTATIONS, AFTER A CONTROL RUN, each alone, restored and checked with cmp:
  *   - the start's check of the kept row compares no cells: 3's changed-model case goes red on a 200;
@@ -89,7 +89,7 @@ const CLAUDES_PROVIDER = THE_PROVIDER_A_RUNTIME_RUNS['claude-code']
 /**
  * THE SYNTHETIC LAUNCHER. It keeps what it was given, without the key, and files the worker's run through the real
  * tools/file-a-run.mjs under the launcher run, with the supervisor's run as its parent, with the runtime and the model
- * it was given. It takes the worker command and the exec command alike, and starts no container and no agent.
+ * it was given. It takes the worker command, and starts no container and no agent.
  */
 const FAKE_LAUNCHER = `
 import { writeFileSync } from 'node:fs'
@@ -101,7 +101,7 @@ const flag = (name) => { const at = argv.indexOf(name); return at === -1 ? null 
 const capture = { argv }
 const keep = () => writeFileSync(join(process.env.WORKER_RUN_CAPTURES, flag('--session') + '.json'), JSON.stringify(capture))
 keep()
-if (argv[0] !== 'worker' && argv[0] !== 'exec') { process.stderr.write('The made-up launcher starts workers only, and was asked for ' + argv[0] + '.\\n'); process.exit(4) }
+if (argv[0] !== 'worker') { process.stderr.write('The made-up launcher starts workers only, and was asked for ' + argv[0] + '.\\n'); process.exit(4) }
 const api = flag('--api'), workspace = flag('--workspace'), as = flag('--as'), session = flag('--session'), parent = flag('--parent')
 const headers = { 'x-mole-office-workspace': workspace, ...anAgentsToolHeaders({ self: as, withoutAKey: as }) }
 const supervisors = (await (await fetch(api + '/api/records/' + parent, { headers })).json()).record
@@ -717,12 +717,11 @@ describe('6. the launcher’s command line takes the selection', () => {
     expect(theOption(adapter.commandFor({ ...asked, verb: 'worker', parent: 'Rs-made-up' }).args)).toEqual([])
   })
 
-  it('gives --selection to the exec command, before the command after --', () => {
-    const line = adapter.commandFor({
-      ...asked, verb: 'exec', parent: 'Rs-made-up', worktree: '/nowhere/sandboxes/wr-sandbox/worktrees/wr-a', command: ['a-made-up-program', 'run'], selection,
-    } as Parameters<RoundAdapter['commandFor']>[0])
-    expect(theOption(line.args)).toEqual(['--selection', JSON.stringify(selection)])
-    expect(line.args.indexOf('--selection')).toBeLessThan(line.args.indexOf('--'))
+  it('keeps the pinned OpenCode row on worker without a command after --', () => {
+    const pinned = { ...selection, runtime: 'opencode', model: 'opencode-go/example', native: { ...selection.native, model: 'example', provider: 'opencode-go' } }
+    const line = adapter.commandFor({ ...asked, verb: 'worker', parent: 'Rs-made-up', runtime: pinned.runtime, model: pinned.model, selection: pinned })
+    expect(theOption(line.args)).toEqual(['--selection', JSON.stringify(pinned)])
+    expect(line.args).not.toContain('--')
   })
 
   it('gives --selection to the round command, before --as', () => {

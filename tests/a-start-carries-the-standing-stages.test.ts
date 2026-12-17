@@ -74,7 +74,7 @@ function actual(name: string, globals: Record<string, unknown>) {
 /** The launcher's helpers that call one another, each its actual declaration, put into the same globals. */
 // whyARoundCannotWorkIn and whyARoundStartsANewConversation decide that a round continues the made-up run, whose worktree
 // is there and holds the rules file, as they decide it in a real round.
-const LAUNCHER_HELPERS = ['theStandingStagesFor', 'whyARoundCannotWorkIn', 'whyARoundStartsANewConversation', 'theAreaTheDoorSetIsTheDeclaredOne', 'theDeclaredAreaIsSetForTheRun']
+const LAUNCHER_HELPERS = ['theStartAfterCheckingGo', 'recordTheSwitchToDsh', 'theStandingStagesFor', 'whyARoundCannotWorkIn', 'whyARoundStartsANewConversation', 'theAreaTheDoorSetIsTheDeclaredOne', 'theDeclaredAreaIsSetForTheRun']
 
 /** A made-up worker brief. It names no way to print the office variables, and it ends with its own last step. */
 const A_WORKER_BRIEF = 'Made-up worker brief: water the made-up beds.\nIt names no tool for the office variables.\nFinish with the made-up last step.\n'
