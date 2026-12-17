@@ -66,8 +66,7 @@ const ASK_NOTE =
   "is kept on the ask and copied onto the worker's own run as `workerPackage`, which only the office writes. " +
   "The ask is kept on the supervisor's run under `workerRuns`, with the choice and " +
   'who chose it, and nothing is started by it: the message worker on the host starts it with node tools/sandbox.mjs ' +
-  'worker --parent <that run>, or for dsh with exec --agent <worker> --runtime dsh --worktree <sandbox>/worktrees/<worker> ' +
-  "--parent <that run>, so the worker's end wakes the supervisor. A Codex model is given to the launcher as " +
+  "worker --parent <that run>, so the worker's end wakes the supervisor. A Codex model is given to the launcher as " +
   'openai/<model>. The reply reminds how many runs were started under that run, and refuses nothing for a count.'
 
 const WORKER_RUNS_NOTE =
@@ -88,7 +87,7 @@ const STARTING_NOTE =
   'Everything the ask was checked for is checked again, and the Casting row the ask kept is read as the ask read it: a ' +
   'changed, held or removed row fails the start, and no other row is taken or rolled. The program and the model are ' +
   "the ask's choice, a Codex model as openai/<model>, or the Casting row for the worker card when it chose none. The " +
-  "reply's verb is exec for a dsh worker, with its worktree, and worker for the others. Its cutFrom is the commit the ask " +
+  "reply's verb is worker. The launcher chooses the worker's own worktree. Its cutFrom is the commit the ask " +
   "chose, while the worker's worktree is not there, and the commit the worktree stands at while it is, so that the run " +
   "is filed at the commit its worktree stands at. Its clone is the sandbox's clone the ask named, given as --clone with " +
   "cutFrom while the worktree is not there, and null otherwise. Its paths are the paths the ask named, given as --with-path, " +

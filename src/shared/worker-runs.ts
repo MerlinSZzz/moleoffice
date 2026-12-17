@@ -13,8 +13,7 @@
  *
  * The ask may also name a runtime and a model (wave 13j round loop-6), which one Casting row of the worker card in force
  * for the project must cast (wave 13n round BQ). The ask keeps that row, or the row its roll chose, as it read it, and
- * the start reads the row again. A dsh or OpenCode worker, chosen or rolled from the Casting table (round 46), is started
- * with `exec --agent` in its own worktree, because the launcher's `worker` command takes claude-code and codex only.
+ * the start reads the row again. The sandbox launcher starts every runtime through `worker` in the worker's own worktree.
  *
  * THE COMMIT THE WORKER'S WORKTREE IS CUT FROM (wave 13j, the round after loop-10). The ask chooses it: by default the
  * commit the asking run's own worktree stands at, read when it asks, or a branch or commit the ask names as `cutFrom`.

@@ -104,13 +104,13 @@
  *      naming that repository and the clones instance.json lists.
  *  16. The paths a worker names. A sandbox's template may leave paths out of a worker's worktree, and a worker that
  *      needs one names it in its ask as `paths`. The ask keeps the list on its entry and says it. The start gives the
- *      launcher `--with-path <path>` for each, after `--cut-from`, for worker and exec alike, and the round command
+ *      launcher `--with-path <path>` for each, after `--cut-from`, for every worker, and the round command
  *      takes none. Refused, in words and with nothing written: a path that is not plain, and a path named twice. An ask
  *      with no paths keeps none, and its launcher is given none. tests/a-workers-worktree-may-leave-out-paths.test.ts
  *      proves what the launcher does with them.
  *  17. The images a codex worker is given. An ask for a codex worker may name files of its worktree as `images`. The
  *      ask keeps them on its entry and says them. The start gives the launcher `--image <path>` for each, after the
- *      cut and the paths, and the round and exec commands take none. The worker's run keeps `imagesGiven`, which only
+ *      cut and the paths, and the round command takes none. The worker's run keeps `imagesGiven`, which only
  *      the office writes. Each image is checked in words, with nothing written: a path that is not plain, a comma, a
  *      path named twice, and images for a runtime other than codex. While the worktree is not there, each must be a
  *      file, not a link or a folder, in the commit it is to be cut from. While it is there, each must be such a file
@@ -162,6 +162,7 @@ import {
 } from '../src/shared/worker-runs.ts'
 import { readCastingRoll } from '../src/shared/casting-roll.ts'
 import { onePass, type WatchingARound, type WorkerSettings } from '../src/worker/index.ts'
+import { anImageIsOnlyForCodex } from '../src/config/a-workers-images.mjs'
 import { RoundAdapter, THE_LAUNCHER_ASKS_AS, theCommandTakesNoImage } from '../src/worker/runtimes/round.ts'
 import { theAgentsWorktree, theCloneNamed } from '../tools/sandbox-common.mjs'
 import { aMadeUpSandboxRepo } from './a-made-up-sandbox-repo.ts'
@@ -1253,7 +1254,7 @@ describe('13. the cut: the commit a worker’s worktree is made at', () => {
     expect(linesToTheSupervisorAbout(cutting.id)).toContain(aWorkerRunDidNotStart('sw-broken', cutting.id, says))
   })
 
-  it('gives the sandbox launcher --cut-from after --worktree, and a round both or neither', async () => {
+  it('gives the sandbox launcher --cut-from for a worker, and a round both or neither', async () => {
     // A repair round is started in a new worktree cut at landed main, so a round takes --worktree and --cut-from
     // together. Either one alone is refused, in the words round.ts exports.
     const bothOrNeither = Reflect.get(await import('../src/worker/runtimes/round.ts'), 'A_FRESH_ROUND_NEEDS_BOTH') as string | undefined
@@ -1269,9 +1270,9 @@ describe('13. the cut: the commit a worker’s worktree is made at', () => {
       '--sandboxes', dirname(boss.folder), '--agent', 'sw-cutter', '--brief', boss.brief, '--model', A_CAST_MODEL, '--runtime', 'claude-code',
       '--cut-from', boss.head, '--as', THE_LAUNCHER_ASKS_AS, '--session', 'launcher-run', '--parent', bossRun, '--api', 'http://127.0.0.1:1', '--workspace', 'default',
     ])
-    const exec = real.commandFor({ ...common, verb: 'exec', parent: bossRun, model: 'deepseek-v4.1-flash', runtime: 'dsh', worktree: worktreeOf('sw-cutter'), cutFrom: boss.head })
-    const at = exec.args.indexOf('--worktree')
-    expect(exec.args.slice(at, at + 4)).toEqual(['--worktree', worktreeOf('sw-cutter'), '--cut-from', boss.head])
+    const dsh = real.commandFor({ ...common, verb: 'worker', parent: bossRun, model: 'deepseek-v4.1-flash', runtime: 'dsh', cutFrom: boss.head })
+    expect(dsh.args).not.toContain('--worktree')
+    expect(dsh.args[dsh.args.indexOf('--cut-from') + 1]).toBe(boss.head)
     const round = { ...common, model: A_CAST_MODEL, runtime: 'claude-code' as const, follows: 'made-up-run' }
     const fresh = real.commandFor({ ...round, worktree: worktreeOf('sw-cutter'), cutFrom: boss.head })
     const from = fresh.args.indexOf('--worktree')
@@ -1776,16 +1777,15 @@ describe('15. a clone beside repo/: the ask names it, cutFrom is looked for ther
     expect((await finish(reused.filed)).status).toBe(200)
   })
 
-  it('gives the sandbox launcher --clone after --worktree and before --cut-from, and the round command none', () => {
+  it('gives the sandbox launcher --clone before --cut-from, and the round command none', () => {
     const real = new RoundAdapter({ PATH: process.env['PATH'] })
     const common = {
       session: 'launcher-run', cwd: CHECKOUT, api: 'http://127.0.0.1:1', workspace: 'default', outputPath: join(scratch, 'out'), key: null,
       instance: 'sw-clone-sandbox', sandboxes: dirname(sandbox.folder), handle: 'sw-cloned', brief: sandbox.brief,
     }
-    const worktree = join(sandbox.folder, 'worktrees', 'sw-cloned')
-    const exec = real.commandFor({ ...common, verb: 'exec', parent: asking.id, model: 'deepseek-v4.1-flash', runtime: 'dsh', worktree, clone: CLONE, cutFrom: ofTheClone })
-    const at = exec.args.indexOf('--worktree')
-    expect(exec.args.slice(at, at + 6)).toEqual(['--worktree', worktree, '--clone', CLONE, '--cut-from', ofTheClone])
+    const dsh = real.commandFor({ ...common, verb: 'worker', parent: asking.id, model: 'deepseek-v4.1-flash', runtime: 'dsh', clone: CLONE, cutFrom: ofTheClone })
+    const at = dsh.args.indexOf('--clone')
+    expect(dsh.args.slice(at, at + 4)).toEqual(['--clone', CLONE, '--cut-from', ofTheClone])
     expect(() => real.commandFor({ ...common, model: A_CAST_MODEL, runtime: 'claude-code', clone: CLONE })).toThrow("The sandbox launcher's round command takes no --clone.")
   })
 })
@@ -1862,23 +1862,22 @@ describe('16. the paths a worker names: the ask keeps them, and the start gives 
     expect((await finish(capture.filed.id)).status).toBe(200)
   })
 
-  it('gives the sandbox launcher --with-path for each path after --cut-from, for worker and exec, and the round command none', () => {
+  it('gives the sandbox launcher --with-path for each path after --cut-from, for every worker, and the round command none', () => {
     const real = new RoundAdapter({ PATH: process.env['PATH'] })
     const common = {
       session: 'launcher-run', cwd: CHECKOUT, api: 'http://127.0.0.1:1', workspace: 'default', outputPath: join(scratch, 'out'), key: null,
       instance: 'sw-paths-sandbox', sandboxes: dirname(sandbox.folder), handle: 'sw-pathed', brief: sandbox.brief,
     }
-    const worktree = join(sandbox.folder, 'worktrees', 'sw-pathed')
     const named = ['--with-path', 'design', '--with-path', 'docs/big']
     const worker = real.commandFor({ ...common, verb: 'worker', parent: asking.id, model: A_CAST_MODEL, runtime: 'claude-code', cutFrom: sandbox.head, paths: PATHS })
     const w = worker.args.indexOf('--cut-from')
     expect(worker.args.slice(w, w + 6)).toEqual(['--cut-from', sandbox.head, ...named])
-    const exec = real.commandFor({
-      ...common, verb: 'exec', parent: asking.id, model: 'deepseek-v4.1-flash', runtime: 'opencode', worktree, paths: PATHS, command: ['opencode', 'run', 'a made-up brief'],
+    const oc = real.commandFor({
+      ...common, verb: 'worker', parent: asking.id, model: 'opencode-go/deepseek-v4.1-flash', runtime: 'opencode', cutFrom: sandbox.head, paths: PATHS,
     })
-    const e = exec.args.indexOf('--worktree')
-    expect(exec.args.slice(e, e + 6)).toEqual(['--worktree', worktree, ...named])
-    expect(exec.args.indexOf('--with-path')).toBeLessThan(exec.args.indexOf('--'))
+    const e = oc.args.indexOf('--cut-from')
+    expect(oc.args.slice(e, e + 6)).toEqual(['--cut-from', sandbox.head, ...named])
+    expect(oc.args).not.toContain('--')
     for (const paths of [undefined, []]) {
       const none = real.commandFor({ ...common, verb: 'worker', parent: asking.id, model: A_CAST_MODEL, runtime: 'claude-code', ...(paths === undefined ? {} : { paths }) })
       expect(none.args).not.toContain('--with-path')
@@ -2046,9 +2045,8 @@ describe('17. the images a codex worker is given: the ask keeps them, the start 
       expect(none.args).not.toContain('--image')
     }
     expect(() => real.commandFor({
-      ...common, verb: 'exec', parent: asking.id, model: 'deepseek-v4.1-flash', runtime: 'opencode', worktree: worktreeOf('sw-imaged'), images: IMAGES,
-      command: ['opencode', 'run', 'a made-up brief'],
-    })).toThrow(theCommandTakesNoImage('exec'))
+      ...common, verb: 'worker', parent: asking.id, model: 'opencode-go/deepseek-v4.1-flash', runtime: 'opencode', images: IMAGES,
+    })).toThrow(anImageIsOnlyForCodex('opencode'))
     expect(() => real.commandFor({ ...common, model: A_CAST_MODEL, runtime: 'claude-code', follows: 'a-run', images: IMAGES })).toThrow(theCommandTakesNoImage('round'))
   })
 

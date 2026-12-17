@@ -26,22 +26,18 @@
  *      model without its provider, an OpenCode Go model no row casts, a model a row casts under another runtime, a Codex
  *      model with the provider in front that its row does not name, and a runtime or a model named alone.
  *   2. A choice a row casts is kept on the ask as chosen, with its runtime and who chose it, and with the row. The ask's
- *      answer names the row. The answer for a dsh worker names the exec command and says the worker runs in its own
+ *      answer names the row. The answer for a dsh worker names the worker command and says the worker runs in its own
  *      worktree, <sandbox>/worktrees/<worker>, and says nothing about reaching the office. So does the answer for an
  *      OpenCode worker, whose model is given as named, with its provider. An ask that names nothing keeps no choice,
  *      and says which Casting row it is given and that the start takes that row as the ask read it.
- *   3. One message worker pass starts each through the stand-in launcher: claude-code with the sandbox launcher's
- *      worker command and claude-opus-5-5; codex with the worker command and openai/gpt-6.1-sol; dsh with exec --agent,
- *      --runtime dsh, --brief and --worktree <sandbox>/worktrees/<worker>, and no command of its own; opencode the same
- *      way, with --runtime opencode and opencode-go/gpt-6-luna, and the command `opencode run --format json <the brief's
- *      text>` after --, the form the secretary started OpenCode Go workers with; each under --parent of the supervisor's run.
+ *   3. One message worker pass starts all four runtimes with worker, the brief path and --parent. The launcher
+ *      builds the runtime command and chooses the worker's worktree.
  *      The ask that named nothing is given the Casting row's program and model, and its starting entry names the row
  *      in the default router's sentence and keeps how the router chose (round 44). A chosen start names no Casting row
- *      and keeps no roll. Each is given --cut-from the commit the supervisor's run stands at, after --worktree for
- *      exec.
+ *      and keeps no roll. Each is given --cut-from the commit the supervisor's run stands at.
  *   4. The starting door reads the kept row again. An entry whose chosen row's model was changed through the Casting
  *      door fails, with the supervisor told, and nothing is started. So does an entry whose rolled row's model was.
- *   5. The launcher's exec command line, worked out and not run, and an exec command with no worktree is not built.
+ *   5. The worker command carries the brief and parent and refuses a worktree override.
  *   6. A rolled Casting row for the worker card is judged at the ask by what the launcher can start. A row whose program
  *      the launcher has no command for is refused in words, with nothing written. A row with a model of this test's own,
  *      and a row with a Codex model under claude-code, are taken. The rule judges what the row starts, not its cells: a
@@ -96,7 +92,7 @@ const THE_LAUNCHERS_RUNTIMES = ((runtimes) => `${runtimes.slice(0, -1).join(', '
 /**
  * THE SYNTHETIC LAUNCHER. It keeps what it was given, without the key, and files the worker's run through the real
  * tools/file-a-run.mjs under the launcher run, with the supervisor's run as its parent, with the runtime and the model
- * it was given. It takes the worker command and the exec command alike, and starts no container and no agent.
+ * it was given. It takes only the worker command and starts no container and no agent.
  */
 const FAKE_LAUNCHER = `
 import { writeFileSync } from 'node:fs'
@@ -108,7 +104,7 @@ const flag = (name) => { const at = argv.indexOf(name); return at === -1 ? null 
 const capture = { argv }
 const keep = () => writeFileSync(join(process.env.WORKER_RUN_CAPTURES, flag('--session') + '.json'), JSON.stringify(capture))
 keep()
-if (argv[0] !== 'worker' && argv[0] !== 'exec') { process.stderr.write('The made-up launcher starts workers only, and was asked for ' + argv[0] + '.\\n'); process.exit(4) }
+if (argv[0] !== 'worker') { process.stderr.write('The made-up launcher starts workers only, and was asked for ' + argv[0] + '.\\n'); process.exit(4) }
 const api = flag('--api'), workspace = flag('--workspace'), as = flag('--as'), session = flag('--session'), parent = flag('--parent')
 const headers = { 'x-mole-office-workspace': workspace, ...anAgentsToolHeaders({ self: as, withoutAKey: as }) }
 const supervisors = (await (await fetch(api + '/api/records/' + parent, { headers })).json()).record
@@ -345,28 +341,28 @@ describe('2. a choice a Casting row casts is kept on the ask', () => {
     expect(claude.body['says']).toContain(`cw-boss chose claude-code with the model claude-opus-5-5, from row ${String(castingId)} of the Casting table for the worker card.`)
   })
 
-  it('answers a dsh ask with the exec command and the worker’s own worktree, and says nothing about reaching the office', async () => {
+  it('answers a dsh ask with the worker command and the worker’s own worktree, and says nothing about reaching the office', async () => {
     const r = await ask('cw-dsh', { brief, runtime: 'dsh', model: 'deepseek-v4.1-flash' })
     expect(r.status, JSON.stringify(r.body)).toBe(202)
     expect(theWorkerRunOf('cw-dsh')?.chosen).toEqual({ runtime: 'dsh', model: 'deepseek-v4.1-flash', by: { kind: 'agent', id: idOf('cw-boss') } })
-    expect(r.body['says']).toContain(`The message worker tries to start it on a later pass, with node tools/sandbox.mjs exec --agent cw-dsh --runtime dsh --parent ${bossRun}.`)
+    expect(r.body['says']).toContain(`The message worker tries to start it on a later pass, with node tools/sandbox.mjs worker --parent ${bossRun}.`)
     expect(r.body['says']).toContain(`cw-boss chose dsh with the model deepseek-v4.1-flash, from row ${String(rowOf.get('dsh deepseek-v4.1-flash'))} of the Casting table for the worker card.`)
     expect(r.body['says']).toContain(`It runs in its own worktree, ${join(folder, 'worktrees', 'cw-dsh')}.`)
-    expect(r.body['says']).not.toContain('tools/sandbox.mjs worker')
+    expect(r.body['says']).not.toContain('tools/sandbox.mjs exec')
     // NOTHING ABOUT REACHING THE OFFICE (X8LBo7MOvvMp): a dsh worker in a sandbox reaches it now.
     expect(JSON.stringify(r.body)).not.toMatch(/reach/i)
   })
 
-  it('answers an OpenCode ask with the exec command and the worker’s own worktree, and gives the model as named', async () => {
+  it('answers an OpenCode ask with the worker command and the worker’s own worktree, and gives the model as named', async () => {
     const r = await ask('cw-oc', { brief, runtime: 'opencode', model: 'opencode-go/gpt-6-luna' })
     expect(r.status, JSON.stringify(r.body)).toBe(202)
     expect(theWorkerRunOf('cw-oc')?.chosen).toEqual({ runtime: 'opencode', model: 'opencode-go/gpt-6-luna', by: { kind: 'agent', id: idOf('cw-boss') } })
-    expect(r.body['says']).toContain(`The message worker tries to start it on a later pass, with node tools/sandbox.mjs exec --agent cw-oc --runtime opencode --parent ${bossRun}.`)
+    expect(r.body['says']).toContain(`The message worker tries to start it on a later pass, with node tools/sandbox.mjs worker --parent ${bossRun}.`)
     expect(r.body['says']).toContain(
       `cw-boss chose opencode with the model opencode-go/gpt-6-luna, from row ${String(rowOf.get('opencode opencode-go/gpt-6-luna'))} of the Casting table for the worker card.`,
     )
     expect(r.body['says']).toContain(`It runs in its own worktree, ${join(folder, 'worktrees', 'cw-oc')}.`)
-    expect(r.body['says']).not.toContain('tools/sandbox.mjs worker')
+    expect(r.body['says']).not.toContain('tools/sandbox.mjs exec')
     expect(r.body['says']).not.toContain('which the launcher is given as')
   })
 
@@ -385,7 +381,7 @@ describe('2. a choice a Casting row casts is kept on the ask', () => {
 })
 
 describe('3. one pass starts each through the stand-in launcher', () => {
-  it('starts claude-code and codex with the worker command, dsh and opencode with exec in their own worktrees, and the Casting row when none was named', async () => {
+  it('starts all four runtimes with the worker command, and the Casting row when none was named', async () => {
     const rounds: WatchingARound[] = []
     const first = await onePass(settings, [], noMerges(), rounds)
     expect(first.started, 'the pass started an agent run').toEqual([])
@@ -413,19 +409,19 @@ describe('3. one pass starts each through the stand-in launcher', () => {
     expect(codex.argv).not.toContain('--worktree')
 
     const dsh = captured('cw-dsh')
-    expect(dsh.argv.slice(0, 2)).toEqual(['exec', 'cw-boss-sandbox'])
+    expect(dsh.argv.slice(0, 2)).toEqual(['worker', 'cw-boss-sandbox'])
     expect(dsh.argv).toEqual(expect.arrayContaining([...under('cw-dsh'), '--runtime', 'dsh', '--model', 'deepseek-v4.1-flash', '--brief', brief]))
-    expect(dsh.argv.slice(dsh.argv.indexOf('--worktree'), dsh.argv.indexOf('--worktree') + 4)).toEqual(['--worktree', join(folder, 'worktrees', 'cw-dsh'), '--cut-from', head])
-    // A DSH WORKER HAS A COMMAND OF ITS OWN in the sandbox, so the launcher is given none.
+    expect(dsh.argv).not.toContain('--worktree')
+    expect(dsh.argv[dsh.argv.indexOf('--cut-from') + 1]).toBe(head)
     expect(dsh.argv).not.toContain('--')
 
-    // AN OPENCODE WORKER IS GIVEN ITS COMMAND, after --, with the brief's text as one word. The launcher adds the model
-    // and the effort to it itself (tools/sandbox-common.mjs), so the line names neither twice.
     const oc = captured('cw-oc')
-    expect(oc.argv.slice(0, 2)).toEqual(['exec', 'cw-boss-sandbox'])
+    expect(oc.argv.slice(0, 2)).toEqual(['worker', 'cw-boss-sandbox'])
     expect(oc.argv).toEqual(expect.arrayContaining([...under('cw-oc'), '--runtime', 'opencode', '--model', 'opencode-go/gpt-6-luna', '--brief', brief]))
-    expect(oc.argv[oc.argv.indexOf('--worktree') + 1]).toBe(join(folder, 'worktrees', 'cw-oc'))
-    expect(oc.argv.slice(oc.argv.indexOf('--'))).toEqual(['--', 'opencode', 'run', '--format', 'json', readFileSync(brief, 'utf8')])
+    expect(oc.argv).not.toContain('--worktree')
+    expect(oc.argv[oc.argv.indexOf('--cut-from') + 1]).toBe(head)
+    expect(oc.argv).not.toContain('--')
+    expect(oc.argv).not.toContain(readFileSync(brief, 'utf8'))
 
     const cast = captured('cw-cast')
     expect(cast.argv.slice(0, 2)).toEqual(['worker', 'cw-boss-sandbox'])
@@ -511,29 +507,29 @@ describe('4. the starting door reads the kept row again', () => {
   })
 })
 
-describe('5. the launcher’s exec command line', () => {
+describe('5. the launcher’s worker command line', () => {
   const asked = {
-    verb: 'exec' as const, parent: 'Rs-made-up',
+    verb: 'worker' as const, parent: 'Rs-made-up',
     session: 'launcher-run', cwd: CHECKOUT, api: 'http://127.0.0.1:1', workspace: 'default', outputPath: '/nowhere/out', key: null,
     instance: 'cw-boss-sandbox', sandboxes: '/nowhere/sandboxes', handle: 'cw-dsh', brief: '/nowhere/sandboxes/cw-boss-sandbox/brief.md',
     model: 'deepseek-v4.1-flash', runtime: 'dsh',
   }
 
-  it('is exec --agent with --runtime dsh, --brief and --worktree, under the message worker’s name, with --parent', () => {
-    const line = new RoundAdapter({ PATH: process.env['PATH'] }).commandFor({ ...asked, worktree: '/nowhere/sandboxes/cw-boss-sandbox/worktrees/cw-dsh' })
+  it('is worker --agent with --runtime dsh and --brief, under the message worker’s name, with --parent', () => {
+    const line = new RoundAdapter({ PATH: process.env['PATH'] }).commandFor(asked)
     expect(line).toEqual({
       command: 'node',
       args: [
-        join(CHECKOUT, 'tools/sandbox.mjs'), 'exec', 'cw-boss-sandbox',
+        join(CHECKOUT, 'tools/sandbox.mjs'), 'worker', 'cw-boss-sandbox',
         '--sandboxes', '/nowhere/sandboxes', '--agent', 'cw-dsh', '--brief', '/nowhere/sandboxes/cw-boss-sandbox/brief.md',
-        '--model', 'deepseek-v4.1-flash', '--runtime', 'dsh', '--worktree', '/nowhere/sandboxes/cw-boss-sandbox/worktrees/cw-dsh',
+        '--model', 'deepseek-v4.1-flash', '--runtime', 'dsh',
         '--as', THE_LAUNCHER_ASKS_AS, '--session', 'launcher-run', '--parent', 'Rs-made-up', '--api', 'http://127.0.0.1:1', '--workspace', 'default',
       ],
     })
   })
 
-  it('is not built with no worktree, because a dsh worker would then run in the sandbox’s repo/', () => {
-    expect(() => new RoundAdapter({ PATH: process.env['PATH'] }).commandFor(asked)).toThrow("The sandbox launcher's exec command for a worker needs --worktree.")
+  it('refuses a worktree override because worker chooses its own', () => {
+    expect(() => new RoundAdapter({ PATH: process.env['PATH'] }).commandFor({ ...asked, worktree: '/nowhere/override' })).toThrow("The sandbox launcher's worker command takes no --worktree.")
   })
 })
 

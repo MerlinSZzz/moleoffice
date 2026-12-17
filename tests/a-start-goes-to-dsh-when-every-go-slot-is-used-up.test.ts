@@ -71,7 +71,7 @@ const GO_MODEL = `opencode-go/${NATIVE}`
 const DSH_MODEL = `deepseek/${NATIVE}`
 /** A made-up native model that only a Go row runs. */
 const ALONE = `made-up-go-only-model-${made}`
-const ALONE_MODEL = `opencode-go/${ALONE}`
+const ALONE_MODEL = `Go only ${made}`
 const THE_SETTING = 'MOLE_OFFICE_PROVIDER_ROUTER'
 const THE_CAP = 'MOLE_OFFICE_PROVIDER_ROUTER_RUN_CAP'
 /** The made-up moment the router's clock starts at. */
@@ -114,6 +114,7 @@ let starterKey = ''
 let starterSession = ''
 let goSelection: CastingSelection
 let dshSelection: CastingSelection
+let aloneSelection: CastingSelection
 let switchLog: string
 let clock = START
 let slotsNow = [...GO_SLOTS, DEEPSEEK_SLOT]
@@ -299,12 +300,11 @@ fetch(base + '/chat/completions', { method: 'POST', headers: { 'content-type': '
   for (const [program, model, native, provider] of [['opencode', GO_MODEL, NATIVE, 'opencode-go'], ['dsh', DSH_MODEL, NATIVE, 'deepseek-official'], ['opencode', ALONE_MODEL, ALONE, 'opencode-go']]) {
     const row = await ask('POST', `/api/casting/${THE_WORKER}`, { program: { value: program }, model: { value: model }, effort: { value: 'high' }, native: { model: native, provider, variant: null } }, thePerson)
     expect(row.status, JSON.stringify(row.body)).toBe(201)
-    if (model === GO_MODEL || model === DSH_MODEL) {
-      const read = await ask('GET', `/api/casting/rows/${String(row.body.casting.id)}/selection`, undefined, thePerson)
-      expect(read.status, JSON.stringify(read.body)).toBe(200)
-      if (model === GO_MODEL) goSelection = read.body.selection
-      else dshSelection = read.body.selection
-    }
+    const read = await ask('GET', `/api/casting/rows/${String(row.body.casting.id)}/selection`, undefined, thePerson)
+    expect(read.status, JSON.stringify(read.body)).toBe(200)
+    if (model === GO_MODEL) goSelection = read.body.selection
+    else if (model === DSH_MODEL) dshSelection = read.body.selection
+    else aloneSelection = read.body.selection
   }
 
   // THE STAND-IN PROVIDERS: Go refuses every key for its usage limit, with the slot's own reset; DeepSeek answers.
@@ -433,12 +433,19 @@ describe('a start on Go while every Go slot is used up, end to end', () => {
 
   // MUTATION 1: the launcher does not ask the router before it files a run on Go.
   // A supervisor supplies --selection. A manual launch may supply only --model.
-  it.each([false, true])('starts on dsh and sends one request through the DeepSeek slot (explicit Go selection: %s)', async (explicit: boolean) => {
+  const starts = (verb: string, selection?: CastingSelection) => sandbox([
+    verb, NAME, '--agent', WORKER, '--runtime', 'opencode', '--model', selection?.model ?? GO_MODEL,
+    ...(selection === undefined ? [] : ['--selection', JSON.stringify(selection)]), '--brief', brief, '--json',
+    ...(verb === 'exec' ? ['--', 'opencode', 'run', '--format', 'json', 'A made-up brief.'] : []),
+  ], true)
+
+  it.each([
+    ['worker', true], ['worker', false], ['exec', false], ['exec', true],
+  ] as const)('%s starts on dsh and sends one request through the DeepSeek slot (explicit Go selection: %s)', async (verb, explicit) => {
     await everyGoSlotUsedUp()
     const from = upstream.length
     const fromCalls = calls().length
-    const selection = explicit ? ['--selection', JSON.stringify(goSelection)] : []
-    const ran = await sandbox(['exec', NAME, '--agent', WORKER, '--runtime', 'opencode', '--model', GO_MODEL, ...selection, '--brief', brief, '--json', '--', 'opencode', 'run', '--format', 'json', 'A made-up brief.'], true)
+    const ran = await starts(verb, explicit ? goSelection : undefined)
     expect(ran.status, ran.err).toBe(0)
     const start = JSON.parse(ran.out.trim().split('\n').pop()!) as { run: string; hostPgid: number; startWords?: string }
     groups.add(start.hostPgid)
@@ -478,17 +485,27 @@ describe('a start on Go while every Go slot is used up, end to end', () => {
     for (const text of written) for (const key of [...EVERY_KEY, MADE_UP_SECRET]) expect(text).not.toContain(key)
   }, 240_000)
 
-  it('refuses a stale Go selection before recording a switch to dsh', async () => {
+  it.each(['worker', 'exec'])('%s refuses a stale Go selection before recording a switch to dsh', async (verb) => {
     await everyGoSlotUsedUp()
     const switches = () => existsSync(switchLog) ? readFileSync(switchLog, 'utf8') : ''
     const beforeSwitch = switches()
-    const stale = { ...goSelection, casting: { ...goSelection.casting, revision: 'stale-revision' } }
-    const ran = await sandbox(['exec', NAME, '--agent', WORKER, '--runtime', 'opencode', '--model', GO_MODEL,
-      '--selection', JSON.stringify(stale), '--brief', brief, '--json', '--', 'opencode', 'run', '--format', 'json', 'A made-up brief.'], true)
+    const stale = { ...goSelection, casting: { id: goSelection.casting!.id, revision: 'stale-revision' } }
+    const ran = await starts(verb, stale)
     expect(ran.status, ran.err).toBe(2)
     expect(ran.err).toContain('The selected Casting row could not be rechecked')
     expect(switches()).toBe(beforeSwitch)
     expect(ran.out.trim()).toBe('')
+  }, 240_000)
+
+  it('keeps a pinned OpenCode worker on its named row when no dsh row runs the native model', async () => {
+    await everyGoSlotUsedUp()
+    const ran = await starts('worker', aloneSelection)
+    expect(ran.status, ran.err).toBe(0)
+    const start = JSON.parse(ran.out.trim().split('\n').pop()!) as { run: string; hostPgid: number; startWords?: string }
+    groups.add(start.hostPgid)
+    expect(start.startWords).toContain('no dsh row')
+    const record = await ask('GET', `/api/records/${start.run}`)
+    expect(record.body.record.data).toMatchObject({ runtime: 'opencode', model: ALONE_MODEL, workingDirectory: join(folder, 'worktrees', WORKER) })
   }, 240_000)
 
   // MUTATION 4: the check promises the run starts on Go when no router listens; the launcher's router check then refuses it.

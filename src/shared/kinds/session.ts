@@ -1971,8 +1971,8 @@ export const SESSION_SHAPES: Record<string, ShapeSpec> = {
     description:
       'ONE WORKER RUN A SUPERVISOR ASKED FOR at POST /api/agents/<worker>/worker-run or /hand-run, written only by the office. A hand ask starts directly as starting with byHand:true, never wanted, and has no launcher wrapper. ' +
       '`wanted`: the ask is kept and nothing has started. `starting`: the message worker filed its launcher run and is ' +
-      "starting `node tools/sandbox.mjs worker --parent <the supervisor's run>`, or `exec --agent` for a dsh or " +
-      'OpenCode worker, chosen or rolled; a hand ask is already starting while its tool prepares the run. `started`: the launcher or hand tool filed the ' +
+      "starting `node tools/sandbox.mjs worker --parent <the supervisor's run>` for any sandbox runtime. " +
+      'A hand ask is already starting while its tool prepares the run. `started`: the launcher or hand tool filed the ' +
       "worker's run under the supervisor's run, and the office minted its key. `failed`: nothing was started, and " +
       '`failed.says` says why.',
     fields: [
