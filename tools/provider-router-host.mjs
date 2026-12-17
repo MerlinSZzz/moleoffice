@@ -130,19 +130,24 @@ function theRunModelsPath(agent, runtime, model) {
  *
  * NULL, AND NOTHING CHANGES, while the router is off, for a run not on OpenCode, for one the router does not carry on Go,
  * and while a Go slot is free. Otherwise `says` is one sentence: every used-up slot, the first reset, and either that the
- * run starts on dsh, with `dsh` the runtime and model to file it with, or why it cannot. Then `dsh` is null, and the run
+ * run starts on dsh, with `dsh` the matching Casting selection, or why it cannot. Then `dsh` is null, and the run
  * starts on Go and the router refuses its requests until the first reset, as before. When no router listens, `dsh` is
  * null too, and `says` says that the launcher's router check will stop the start and nothing will be started. When the
  * router answers but its answer cannot be read, `dsh` is null too, and `says` says the run starts on Go as it was asked.
  * If the fallback cannot be recorded, it refuses the start. A run already going is never asked about.
  * @param {{ sandboxes: string, agent: string, runtime: string | undefined, model: string | undefined, brief: string | undefined,
+ *   pinned?: { selection: import('../src/config/launcher-selection.mjs').LauncherSelection, recheck: () => Promise<unknown> },
  *   ask: (path: string) => Promise<{ status: number | null, body?: any, why?: string }>, env?: Record<string, string | undefined> }} given
- * @returns {Promise<{ says: string, dsh: { runtime: 'dsh', model: string } | null } | { refusal: string } | null>}
+ * @returns {Promise<{ says: string, dsh: import('../src/config/launcher-selection.mjs').LauncherSelection | null } | { refusal: string } | null>}
  */
-export async function theStartWhenEveryGoSlotIsUsedUp({ sandboxes, agent, runtime, model, brief, ask, env = process.env }) {
+export async function theStartWhenEveryGoSlotIsUsedUp({ sandboxes, agent, runtime, model, brief, pinned, ask, env = process.env }) {
   if (!theProviderRouterIsOn(env) || runtime !== 'opencode') return null
-  const asked = await ask(theRunModelsPath(agent, runtime, model))
-  const go = asked.status === 200 ? asked.body?.selection : undefined
+  // A supervisor has already chosen a row. Looking it up by model alone could select a different one.
+  let go = pinned?.selection
+  if (!pinned) {
+    const asked = await ask(theRunModelsPath(agent, runtime, model))
+    go = asked.status === 200 ? asked.body?.selection : undefined
+  }
   if (go?.native == null || go.casting == null || theRoutedProviderOf(go) !== 'opencode-go') return null
   const control = theRouterControlSocket(sandboxes)
   const unasked = (why, noRouter = false) => ({
@@ -171,8 +176,13 @@ export async function theStartWhenEveryGoSlotIsUsedUp({ sandboxes, agent, runtim
     const said = theRow.status === null ? String(theRow.why) : String(theRow.body?.error ?? `it answered ${String(theRow.status)}`).replace(/\.\s*$/u, '')
     return stays(`the office did not give the dsh row that runs ${nativeModel} (${said})`)
   }
-  if (dsh?.casting == null || dsh.native?.model !== nativeModel || theRoutedProviderOf(dsh) !== 'deepseek' || typeof dsh.model !== 'string') {
+  if (dsh?.runtime !== 'dsh' || dsh.casting == null || dsh.native?.model !== nativeModel || theRoutedProviderOf(dsh) !== 'deepseek' || typeof dsh.model !== 'string') {
     return stays(`no dsh row in force in Casting runs ${nativeModel} through ${THE_ROUTED_PROVIDERS.deepseek.named}`)
+  }
+  // The launcher will recheck the destination. Do not let a switch bypass the original row's revision check.
+  if (pinned) {
+    try { await pinned.recheck() }
+    catch (why) { return { refusal: why instanceof Error ? why.message : String(why) } }
   }
   // The router holds the keys and their current limit state, so it writes the fallback line without the launcher reading keys.
   const logged = await new Promise((done) => {
@@ -193,7 +203,7 @@ export async function theStartWhenEveryGoSlotIsUsedUp({ sandboxes, agent, runtim
     call.end(body)
   })
   if (logged === null) return { refusal: 'The provider router could not record the Go fallback. Nothing was started.' }
-  return { says: `${says}, so this run starts on dsh with ${dsh.model} in place of ${THE_ROUTED_PROVIDERS['opencode-go'].named} with ${go.model}, recorded as ${logged} in the Go switch log.`, dsh: { runtime: 'dsh', model: dsh.model } }
+  return { says: `${says}, so this run starts on dsh with ${dsh.model} in place of ${THE_ROUTED_PROVIDERS['opencode-go'].named} with ${go.model}, recorded as ${logged} in the Go switch log.`, dsh }
 }
 
 /**

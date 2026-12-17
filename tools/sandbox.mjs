@@ -333,7 +333,7 @@ import { FULL_PERMISSIONS, aCommandsPermissions, aCodexContainerCommand } from '
 import { theSystemFor } from '../src/config/systems/the-system.mjs'
 import { theEnvironmentACodexGets } from '../src/config/the-environment-a-codex-gets.mjs'
 import { carriesTheTestMark } from '../src/config/the-test-mark.mjs'
-import { aWaitATestMayShorten } from '../src/config/sandbox-start-values.mjs'
+import { aWaitATestMayShorten, recheckLauncherSelection } from '../src/config/sandbox-start-values.mjs'
 import { theCodexRolloutFor } from '../src/config/codex-log.mjs'
 import { spoolAGateMet, THE_GATE_COUNT_SPOOL_FOLDER } from '../src/config/gate-count-spool.mjs'
 
@@ -2958,8 +2958,13 @@ async function commandExec() {
   const { dir, helper } = sb
   // EVERY GO SLOT USED UP: a run that would start on OpenCode Go starts on dsh instead, or starts on Go and says why it
   // cannot go to dsh, in one sentence (tools/provider-router-host.mjs). Asked before anything is prepared or filed.
+  const requested = chosen.agent === undefined || chosen.selection === undefined ? undefined : theSelectionGiven(chosen.runtime, chosen.model)
   const goSlotsUsedUp = chosen.agent === undefined ? null : await theStartWhenEveryGoSlotIsUsedUp({
     sandboxes, agent: chosen.agent, runtime: chosen.runtime, model: chosen.model, brief: chosen.brief,
+    pinned: requested === undefined ? undefined : {
+      selection: requested,
+      recheck: () => recheckLauncherSelection(api, requested, { workspace: sb.workspace, headers: theCallerNamed(sb.workspace, who) }),
+    },
     ask: (path) => askTheOffice(api, path, { workspace: sb.workspace, headers: theCallerNamed(sb.workspace, who) }),
   })
   if (goSlotsUsedUp !== null && 'refusal' in goSlotsUsedUp) refuse(goSlotsUsedUp.refusal, 2)
@@ -2968,7 +2973,8 @@ async function commandExec() {
     sb.startSaysFirst = goSlotsUsedUp.says
     if (goSlotsUsedUp.dsh !== null) Object.assign(chosen, { runtime: goSlotsUsedUp.dsh.runtime, model: goSlotsUsedUp.dsh.model, command: null })
   }
-  const selection = chosen.agent === undefined || chosen.selection === undefined ? undefined : theSelectionGiven(chosen.runtime, chosen.model)
+  // Keep model-only launches on their usual lookup path. A pinned launch must carry the switched row's revision.
+  const selection = requested === undefined ? undefined : goSlotsUsedUp?.dsh ?? requested
   let runRuntime = chosen.agent !== undefined ? chosen.runtime : undefined
   // --agent with --run is invalid. Keep its existing refusal ahead of any run lookup.
   if (chosen.agent === undefined && chosen.run !== undefined) {
