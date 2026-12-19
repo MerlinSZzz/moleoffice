@@ -92,7 +92,7 @@ import { fileURLToPath, URL } from 'node:url'
 import { serveDev } from '../tools/serve-dev.mjs'
 import { THE_GUARD_REFUSALS_BEGIN } from '../src/config/guard-refusal.mjs'
 import { theRefusalFileIn } from '../src/config/supervisor-trouble.mjs'
-import { THE_MIGRATION_JOURNAL_TABLE } from '../src/config/migration-look.mjs'
+import { THE_MIGRATION_JOURNAL_TABLE, THE_ORIGINAL_HASHES_FILE } from '../src/config/migration-look.mjs'
 import { aTestDatabaseFolder } from './a-test-folder.ts'
 
 const REPO = fileURLToPath(new URL('..', import.meta.url))
@@ -216,6 +216,8 @@ const THE_SCRATCH_JOURNAL = {
  * does not hold (round 17d), so a journal alone would make it unreadable rather than behind.
  */
 function theScratchJournalIn(dir: string): void {
+  // The public checkout's hash list names migrations absent from this two-entry journal.
+  rmSync(join(dir, 'drizzle', 'meta', THE_ORIGINAL_HASHES_FILE), { force: true })
   writeFileSync(join(dir, 'drizzle', 'meta', '_journal.json'), `${JSON.stringify(THE_SCRATCH_JOURNAL)}\n`)
   for (const entry of THE_SCRATCH_JOURNAL.entries) writeFileSync(join(dir, 'drizzle', `${entry.tag}.sql`), `-- ${entry.tag}, a scratch migration\n`)
 }
