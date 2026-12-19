@@ -1,0 +1,69 @@
+name: CI
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+  schedule:
+    - cron: '23 3 * * 1'
+  workflow_dispatch:
+    inputs:
+      supervisor_guards:
+        description: Also run supervisor guards (two known failures, see docs/development.md)
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.event_name }}-${{ github.ref }}-${{ inputs.supervisor_guards || false }}
+  cancel-in-progress: true
+
+jobs:
+  linux:
+    name: Linux / Node 22
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    env:
+      ELECTRON_SKIP_BINARY_DOWNLOAD: '1'
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6.5.0
+        with:
+          node-version: '22'
+          cache: npm
+          cache-dependency-path: package-lock.json
+
+      - name: Install locked dependencies
+        run: npm ci --no-audit --no-fund
+
+      # Same two commands as npm run build, with one TypeScript checker to limit memory.
+      - name: Type-check source and tests
+        env:
+          GOMEMLIMIT: 6GiB
+          GOMAXPROCS: '2'
+        run: npm run typecheck -- --checkers 1
+
+      - name: Build production assets
+        run: ./node_modules/.bin/vite build
+
+      - name: Core regressions
+        # The suite refuses writes below HOME, including .logs in the runner checkout.
+        env:
+          HOME: ${{ runner.temp }}/ci-home
+        run: bash scripts/ci-tests.sh core
+
+      - name: Extended Linux regressions
+        if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
+        env:
+          HOME: ${{ runner.temp }}/ci-home
+        run: bash scripts/ci-tests.sh extended
+
+      - name: Supervisor guards (known baseline failures)
+        if: inputs.supervisor_guards
+        env:
+          HOME: ${{ runner.temp }}/ci-home
+        run: bash scripts/ci-tests.sh guards
