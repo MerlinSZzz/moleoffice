@@ -132,6 +132,68 @@ address on a server you already have running.
 Four widths, not two: the two layout breakpoints cut the range into three bands, and 1440 and 390
 alone left the middle one unphotographed.
 
+## Continuous integration on Linux
+
+[CI](../.github/workflows/ci.yml) checks pull requests and pushes to `main`. The core
+tests exercise SQLite records and links, model selection, quota fallback and launcher
+refusals. Mondays at 03:23 UTC and on manual runs, the same job adds search, provider
+bridges, delegated workers and Linux process handling. The [file lists](../scripts/ci-tests.sh)
+are disjoint. Add a file only after running it with one worker and no credentials.
+
+Use a fresh Git clone under `/home` with Node 22 and the build tools above. Worker
+fixtures read `HEAD`, so a source archive alone will fail. In Docker use
+`--init --cpus=2 --memory=7g` and a non-root user. The manual-start test waits for
+an orphaned process to disappear, which requires an init process that reaps children.
+
+```bash
+(
+  set -e
+  export CI=true ELECTRON_SKIP_BINARY_DOWNLOAD=1
+  npm ci --no-audit --no-fund
+  GOMEMLIMIT=6GiB GOMAXPROCS=2 npm run typecheck -- --checkers 1
+  ./node_modules/.bin/vite build
+  # The suite guards the original home against writes, including checkout-local logs.
+  export HOME="$(mktemp -d)"
+  bash scripts/ci-tests.sh core
+  bash scripts/ci-tests.sh extended
+)
+```
+
+The type check and Vite command split `npm run build` into two steps. TypeScript 7
+uses one checker to reduce peak memory. The Go memory target is soft.
+The default build exhausted a 6 GiB container on `5b4d17c`.
+Vitest uses one isolated fork at a time, real local servers
+and temporary databases, with stand-ins for providers and agent programs.
+
+On `5b4d17c` with Node 22.24.0 and npm 10.9.9 in Debian Bookworm (arm64), the
+type check took 53 seconds and Vite took 16 seconds. Core passed 133 tests in 12
+files (34 seconds). Extended passed another 175 in 17 files (106 seconds).
+These are local measurements with two CPUs.
+
+This is a subset of the 4,280 Vitest files at that revision. The [browser and window
+groups](../tests/the-test-lists.ts) need Chromium or Electron. The real tmux tests
+need tmux, and permission tests can skip under root. The [timing group](../tests/the-timing-tests.ts)
+requires a quiet machine. The full `sandbox-launcher.test.ts` alone took over five
+minutes locally. The separate Modal runner needs a token and a remote VM.
+
+### Known supervisor guard failures
+
+Select **supervisor_guards** on a manual run or run `bash scripts/ci-tests.sh guards`
+in the same test environment. The entire [guard file](../tests/the-supervisor-stops-at-the-guards-refusal.test.ts)
+runs and failures turn the job red. It is outside the core and extended lists.
+
+On Linux at `5b4d17c`, 11 cases passed and two timed out.
+
+- After a `REFUSING TO SERVE` refusal, writing the missing migration row did not
+  trigger a second start within 30 seconds.
+- In case F the supervisor never saw the second refusal within 15 seconds.
+
+Both fixtures copy `drizzle/` and replace the journal with two entries. The copied
+`meta/_original_hashes.json` still names migrations absent from that journal.
+The [migration reader](../src/config/migration-look.mjs) reported the scratch
+migrations as unreadable in both cases. The [supervisor](../tools/serve-dev.mjs)
+keeps polling on that result without restarting. Investigate the fixture separately.
+
 ## Running the suite in a worktree
 
 Put it under `~/.cache/mole-office/worktrees` (inside `/home`, so the restore check's rule holds; never directly under your home directory), and build before you run.
